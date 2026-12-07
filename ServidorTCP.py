@@ -1,239 +1,145 @@
 import socket
 import threading
-from datetime import datetime
-from Usuario import Usuario
 from Cifrado import (enviar_bytes, recibir_bytes, 
                      generar_llaves, llave_a_bytes, 
                      bytes_a_llave, enviar_cifrado, recibir_cifrado)
-from Autenticacion import registrar_usuario, verificar_credenciales
 from Validacion import sanitizar, validar_usuario, validar_contrasena, validar_mensaje
 
-
-class ServidorTCP:
-    """
-        Clase para el modulo de servidorTCP
-    """
-    def __init__(self, host, puerto):
-        """
-            Constructor de la clase con el host y el puerto
-        """
-        
-        self.host = host
-        self.puerto = puerto
-        self.servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.usuarios = []
-        self.ejecutando = True
-        self.llave_privada, self.llave_publica = generar_llaves()
-
-    def iniciar(self):
-        """
-            Inicializamos el servidorTCP
-        """
-        self.servidor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.servidor.bind((self.host, self.puerto))
-        self.servidor.listen(5)
-        self.servidor.settimeout(1.0)
-
-        print(f"Servidor TCP escuchando en {self.host}:{self.puerto}")
-
-        print("Presiona Ctrl+C para volver al menú principal.")
+HOST = "127.0.0.1"
+PUERTO_TCP = 5000
 
 
-
+def recibir_mensajes(s, llave_privada):
+    while True:
         try:
-            while self.ejecutando:
-                
-                try:
-                    conexion, direccion = self.servidor.accept()
-
-                    # Crear hilo correctamente
-                    hilo = threading.Thread(
-                        target=self.registrar_cliente,
-                        args=(conexion, direccion)
-                    )
-
-                    hilo.daemon = True
-                    hilo.start()
-                except socket.timeout:
-                    continue
-        except KeyboardInterrupt:
-            print("\n[TCP] detenido.")
-            
-        finally:
-            self.detener()
-
-    def registrar_cliente(self, conexion, direccion):
-        """
-            Inicializa la conexión con el cliente.
-        """
-        
-        #intercambio de llaves
-        enviar_bytes(conexion, llave_a_bytes(self.llave_publica))
-        datos = recibir_bytes(conexion)
-        if datos is None:
-            conexion.close()
-            return
-        llave_cliente = bytes_a_llave(datos)
-
-        if len(self.usuarios) >= 5:
-            enviar_cifrado(conexion, "Servidor lleno (máximo 5 usuarios).", llave_cliente)
-            conexion.close()
-            return
-
-        # --- INICIO SECCIÓN 1 Y 2: Autenticación y Validación ---
-        nombre = None
-        while True:
-            solicitud = recibir_cifrado(conexion, self.llave_privada)
-            if not solicitud:
-                conexion.close()
-                return
-
-            solicitud = sanitizar(solicitud)
-            partes = solicitud.split(" ")
-
-            if len(partes) != 3 or partes[0] not in ("/registro", "/login"):
-                # [SECCIÓN 3 - BITÁCORA]: Registrar WARNING por formato inválido
-                enviar_cifrado(conexion, "ERROR: Solicitud no válida.", llave_cliente)
-                continue
-
-            comando, usuario_in, pass_in = partes[0], partes[1], partes[2]
-
-            valido_u, msg_u = validar_usuario(usuario_in)
-            valido_p, msg_p = validar_contrasena(pass_in)
-            if not valido_u or not valido_p:
-                # [SECCIÓN 3 - BITÁCORA]: Registrar WARNING por entrada rechazada en validación
-                detalle = msg_u if not valido_u else msg_p
-                enviar_cifrado(conexion, f"ERROR: {detalle}", llave_cliente)
-                continue
-
-            if comando == "/registro":
-                if registrar_usuario(usuario_in, pass_in):
-                    # [SECCIÓN 3 - BITÁCORA]: Registrar INFO de registro aceptado
-                    enviar_cifrado(conexion, "OK: Registro exitoso. Ahora inicia sesión.", llave_cliente)
-                else:
-                    # [SECCIÓN 3 - BITÁCORA]: Registrar WARNING de registro rechazado
-                    enviar_cifrado(conexion, "ERROR: No se pudo completar el registro.", llave_cliente)
-
-            elif comando == "/login":
-                if not verificar_credenciales(usuario_in, pass_in):
-                    # [SECCIÓN 3 - BITÁCORA]: Registrar WARNING de login fallido
-                    enviar_cifrado(conexion, "ERROR: Credenciales inválidas.", llave_cliente)
-                    continue
-
-                # [SECCIÓN 4 - LOCK]: Proteger lectura/escritura de self.usuarios y revalidar límite de 5 aquí
-                if any(u.nombre == usuario_in for u in self.usuarios):
-                    # [SECCIÓN 3 - BITÁCORA]: Registrar WARNING de sesión duplicada
-                    enviar_cifrado(conexion, "ERROR: El usuario ya tiene una sesión activa.", llave_cliente)
-                    continue
-
-                nombre = usuario_in
-                nuevo_usuario = Usuario(nombre, conexion, direccion, llave_cliente)
-                self.usuarios.append(nuevo_usuario)
-                # [SECCIÓN 3 - BITÁCORA]: Registrar INFO de login correcto
-                enviar_cifrado(conexion, "OK: Bienvenido al chat TCP.", llave_cliente)
+            data = recibir_cifrado(s, llave_privada)
+            if not data:
+                print("\nEl servidor se cerró.")
                 break
-        # --- FIN SECCIÓN 1 Y 2 ---
+            print(data)
+        except ConnectionResetError:
+            print("\nSe perdió la conexión con el servidor TCP.")
+            break
+        except Exception as e:
+            print(f"\n[!] Error al recibir mensaje: {e}")
+            break 
 
-        self.publico(f"{nombre} se ha unido al chat.", None)
 
-        while True:
-            try:
-                mensaje = recibir_cifrado(conexion, self.llave_privada)
+print("Chat TCP")
+llave_privada, llave_publica = generar_llaves()
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
-                if not mensaje:
-                    break
+try:
+    s.connect((HOST, PUERTO_TCP))
+except ConnectionRefusedError:
+    print("Error: El servidor no está encendido o rechazó la conexión.")
+    exit()
+except Exception as e:
+    print(f"Error inesperado al conectar: {e}")
+    exit()
 
-                if mensaje == "/salir":
-                    break
-                
-                # --- SECCIÓN 2: Validar y sanitizar mensajes ---
-                valido_m, msg_m = validar_mensaje(mensaje)
-                if not valido_m:
-                    # [SECCIÓN 3 - BITÁCORA]: Registrar WARNING por mensaje rechazado
-                    enviar_cifrado(conexion, f"ERROR: {msg_m}", llave_cliente)
-                    continue
 
-                mensaje = sanitizar(mensaje)
-                if not mensaje:
-                    continue
-                # ---------------------------------------------
-                
-                if mensaje.startswith("/privado"):
-                    partes = mensaje.split(" ", 2)
+try:
+    llave_servidor = bytes_a_llave(recibir_bytes(s))
+    enviar_bytes(s, llave_a_bytes(llave_publica))
 
-                    if len(partes) < 3:
-                        enviar_cifrado(conexion, "Formato: /privado usuario mensaje", llave_cliente)
-                        continue
+    # revisar si hay cupo antes del login
+    estado_inicial = recibir_cifrado(s, llave_privada)
+    if not estado_inicial:
+        print("El servidor cerró la conexión.")
+        s.close()
+        exit()
 
-                    destinatario = partes[1]
-                    contenido = partes[2]
+    if "Servidor lleno" in estado_inicial:
+        print(estado_inicial)
+        s.close()
+        exit()
 
-                    self.enviar_privado(nombre, destinatario, contenido)
+    while True:
+        print("\n--- AUTENTICACIÓN ---")
+        print("1. Registrarse")
+        print("2. Iniciar sesión")
+        print("3. Salir")
+        opcion = input("Seleccione una opción: ").strip()
 
-                else:
-                    self.publico(mensaje, nombre)
+        if opcion == "3":
+            print("Saliendo...")
+            s.close()
+            exit()
 
-            except:
-                break
+        if opcion not in ("1", "2"):
+            print("Opción no válida.")
+            continue
 
-        self.desconectar_usuario(nombre)
+        usuario = sanitizar(input("Usuario: "))
+        contrasena = input("Contraseña: ")
 
-    def publico(self, mensaje, remitente):
-        """
-            Encargado de manejar el mensaje público
-        """
-        
-        fecha = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        valido_u, msg_u = validar_usuario(usuario)
+        if not valido_u:
+            print(f"[!] {msg_u}")
+            continue
 
-        if remitente:
-            mensaje_final = f"[{fecha}] {remitente}: {mensaje}"
-        else:
-            mensaje_final = f"[{fecha}] {mensaje}"
+        valido_p, msg_p = validar_contrasena(contrasena)
+        if not valido_p:
+            print(f"[!] {msg_p}")
+            continue
 
-        print(mensaje_final)
+        comando = "/registro" if opcion == "1" else "/login"
+        enviar_cifrado(s, f"{comando} {usuario} {contrasena}", llave_servidor)
 
-        for usuario in self.usuarios:
-            try:
-                enviar_cifrado(usuario.conexion, mensaje_final, usuario.llave_publica)
-            except:
-                pass
+        resp = recibir_cifrado(s, llave_privada)
+        if not resp:
+            print("El servidor cerró la conexión.")
+            s.close()
+            exit()
 
-    def enviar_privado(self, remitente, destinatario, mensaje):
-        """
-            Encargado de envar lo mensajes privados.
-        """
-        
-        fecha = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        if "Servidor lleno" in resp:
+            print(resp)
+            s.close()
+            exit()
 
-        for usuario in self.usuarios:
-            if usuario.nombre == destinatario:
-                mensaje_final = f"[PRIVADO][{fecha}] {remitente}: {mensaje}"
-                enviar_cifrado(usuario.conexion, mensaje_final, usuario.llave_publica)
-                return
+        print(resp)
+        if resp.startswith("OK:") and opcion == "2":
+            break
+except Exception as e:
+    print(f"Error en la autenticación: {e}")
+    s.close()
+    exit()
 
-    def desconectar_usuario(self, nombre):
-        """
-            Finaliza la conexión con el usuario dado
-        """
-        
-        for i in range(len(self.usuarios)):
-            if self.usuarios[i].nombre == nombre:
-                self.usuarios[i].conexion.close()
-                del self.usuarios[i]
-                self.publico(f"{nombre} salió del chat.", None)
-                break
-        
-    def detener(self):
-            self.ejecutando = False
-            for u in self.usuarios:
-                u.conexion.close()
-            self.servidor.close()
-            print("[TCP] Socket cerrado.")    
-            
-if __name__ == "__main__":
+hilo = threading.Thread(target=recibir_mensajes, args=(s, llave_privada))
+hilo.daemon = True
+hilo.start()
+
+print("Comandos: /privado usuario mensaje, /salir\n")
+
+while True:
     try:
-        servidor = ServidorTCP("127.0.0.1", 5000)
-        servidor.iniciar()
+        texto = input()
+
+        if not texto:
+            continue
+
+        if texto == "/salir":
+            print("Desconectando")
+            s.close()
+            break
+
+        valido_m, msg_m = validar_mensaje(texto)
+        if not valido_m:
+            print(f"[!] {msg_m}")
+            continue
+
+        texto = sanitizar(texto)
+        if not texto:
+            continue
+
+        enviar_cifrado(s, texto, llave_servidor)
+
     except KeyboardInterrupt:
-        print("\nServidor TCP detenido.")
-        
+        print("\nSaliendo")
+        s.close()
+        break
+    except Exception as e:
+        print(f"Error al enviar: {e}")
+        s.close()
+        break
